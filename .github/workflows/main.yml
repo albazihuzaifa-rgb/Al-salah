@@ -33,17 +33,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install Android SDK 36
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-          yes | sdkmanager --licenses
-
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0"
+
+      - name: Verify Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          which sdkmanager
+          sdkmanager --list_installed
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -51,7 +59,10 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Generate Gradle Wrapper
-        run: gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+        run: |
+          gradle wrapper \
+            --gradle-version 8.11.1 \
+            --distribution-type bin
 
       - name: Make wrapper executable
         run: chmod +x ./gradlew
@@ -63,9 +74,10 @@ jobs:
           sdkmanager --list_installed
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon clean testDebugUnitTest
+        run: |
+          ./gradlew --no-daemon clean testDebugUnitTest
 
-      - name: Validate and prepare optional release signing
+      - name: Validate and prepare release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -74,44 +86,61 @@ jobs:
         run: |
           supplied=0
 
-          for value in "$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD"; do
+          for value in \
+            "$ANDROID_KEYSTORE_BASE64" \
+            "$ANDROID_KEYSTORE_PASSWORD" \
+            "$ANDROID_KEY_ALIAS" \
+            "$ANDROID_KEY_PASSWORD"; do
+
             if [ -n "$value" ]; then
               supplied=$((supplied + 1))
             fi
           done
 
           if [ "$supplied" -eq 0 ]; then
-            echo "Signing secrets not configured. Release artifacts may be unsigned."
+            echo "WARNING: Release signing secrets are not configured."
             exit 0
           fi
 
           if [ "$supplied" -ne 4 ]; then
-            echo "ERROR: Configure all four signing secrets or none."
+            echo "ERROR: All four signing secrets are required."
             exit 1
           fi
 
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-key.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/release-key.jks"
 
           keytool -list \
             -keystore "$RUNNER_TEMP/release-key.jks" \
             -storepass "$ANDROID_KEYSTORE_PASSWORD" \
             -alias "$ANDROID_KEY_ALIAS"
 
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-key.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-key.jks" \
+            >> "$GITHUB_ENV"
 
-      - name: Build debug APK, release APK and release AAB
+      - name: Build Android APK and AAB
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew --no-daemon assembleDebug assembleRelease bundleRelease
+          ./gradlew --no-daemon \
+            assembleDebug \
+            assembleRelease \
+            bundleRelease
 
-      - name: Verify generated artifacts
+      - name: Verify generated APK and AAB
         run: |
-          test -n "$(find app/build/outputs/apk -name '*.apk' -type f -print -quit)"
-          test -n "$(find app/build/outputs/bundle -name '*.aab' -type f -print -quit)"
-          echo "APK and AAB files generated successfully."
+          echo "Checking APK files..."
+          find app/build/outputs/apk -type f -name "*.apk"
+
+          echo "Checking AAB files..."
+          find app/build/outputs/bundle -type f -name "*.aab"
+
+          test -n "$(find app/build/outputs/apk -type f -name '*.apk' -print -quit)"
+          test -n "$(find app/build/outputs/bundle -type f -name '*.aab' -print -quit)"
+
+          echo "APK and AAB verification passed."
 
       - name: Upload APK and AAB
         uses: actions/upload-artifact@v4
@@ -124,13 +153,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload test reports on failure
+      - name: Upload reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: prayer-clock-test-reports-${{ github.run_number }}
+          name: prayer-clock-build-reports-${{ github.run_number }}
           path: |
-            app/build/reports/tests/
+            app/build/reports/
             app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
