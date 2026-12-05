@@ -1,3 +1,4 @@
+
 name: Android APK and AAB
 
 on:
@@ -32,15 +33,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 36
+      - name: Install Android SDK
         run: |
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-          set +o pipefail
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
           yes | sdkmanager --licenses
-          set -o pipefail
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -70,23 +73,30 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           supplied=0
+
           for value in "$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD"; do
-            if [ -n "$value" ]; then supplied=$((supplied + 1)); fi
+            if [ -n "$value" ]; then
+              supplied=$((supplied + 1))
+            fi
           done
 
           if [ "$supplied" -eq 0 ]; then
-            echo "Release signing secrets are not configured. Release APK/AAB will be unsigned."
+            echo "Signing secrets not configured. Release artifacts may be unsigned."
             exit 0
           fi
 
           if [ "$supplied" -ne 4 ]; then
-            echo "ERROR: Configure all four release-signing secrets or none of them."
+            echo "ERROR: Configure all four signing secrets or none."
             exit 1
           fi
 
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-key.jks"
-          keytool -list -keystore "$RUNNER_TEMP/release-key.jks" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/release-key.jks" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS"
+
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-key.jks" >> "$GITHUB_ENV"
 
       - name: Build debug APK, release APK and release AAB
@@ -96,6 +106,12 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew --no-daemon assembleDebug assembleRelease bundleRelease
+
+      - name: Verify generated artifacts
+        run: |
+          test -n "$(find app/build/outputs/apk -name '*.apk' -type f -print -quit)"
+          test -n "$(find app/build/outputs/bundle -name '*.aab' -type f -print -quit)"
+          echo "APK and AAB files generated successfully."
 
       - name: Upload APK and AAB
         uses: actions/upload-artifact@v4
